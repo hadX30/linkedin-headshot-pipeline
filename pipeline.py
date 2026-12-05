@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import time
+import re
 from datetime import datetime
 
 from config import (
@@ -31,6 +32,64 @@ from stages.analyzer import PhotoAnalyzer
 from stages.prompt_generator import PromptGenerator
 from stages.image_generator import ImageGenerator, MockImageGenerator
 from stages.validator import QualityValidator, select_best_candidate
+
+
+def _original_frontal_is_acceptable(analysis: dict) -> bool:
+    quality = analysis.get("photo_quality") or {}
+    return (
+        quality.get("face_angle") == "frontal"
+        and quality.get("face_visible") is True
+        and quality.get("resolution_sufficient") is True
+    )
+
+
+def _orientation_risk_from_feedback(validation: dict) -> bool:
+    """Require explicit validator linkage between a turn and facial geometry drift."""
+    face = validation.get("face_match") or {}
+    issues = face.get("issues") or []
+    orientation_terms = re.compile(r"\b(turn(?:ed)?|rotation|rotated|angle|tilt(?:ed)?)\b", re.I)
+    geometry_terms = re.compile(
+        r"\b(narrow(?:er|ing)?|proportion(?:s|al)?|cheek(?:s)?|jaw(?:line)?|face shape)\b", re.I
+    )
+    return any(
+        isinstance(issue, str)
+        and orientation_terms.search(issue)
+        and geometry_terms.search(issue)
+        for issue in issues
+    )
+
+
+def _should_preserve_frontal_orientation(analysis: dict, validation: dict | None) -> bool:
+    return (
+        _original_frontal_is_acceptable(analysis)
+        and validation is not None
+        and _orientation_risk_from_feedback(validation)
+    )
+
+
+def _accumulate_retry_state(state: dict, analysis: dict, validation: dict) -> dict:
+    """Accumulate job-local preservation constraints from validated evidence."""
+    overall = validation.get("overall") or {}
+    pose = validation.get("pose") or {}
+
+    if (
+        pose.get("type") == "relaxed_arms"
+        and pose.get("pass") is True
+        and pose.get("fallback_reason") == "identity_or_attire_preservation"
+    ):
+        state["pose"] = "relaxed_arms"
+        state["pose_reason"] = "identity_or_attire_preservation"
+
+    if _should_preserve_frontal_orientation(analysis, validation):
+        state["face_orientation"] = "preserve_original_frontal"
+        state["orientation_reason"] = "validator_linked_turn_to_identity_or_proportion_drift"
+
+    guidance = overall.get("retry_guidance")
+    if isinstance(guidance, str) and guidance.strip():
+        guidance_items = state.setdefault("validator_guidance", [])
+        if guidance.strip() not in guidance_items:
+            guidance_items.append(guidance.strip())
+    return state
 
 
 def log(stage: str, message: str) -> None:
@@ -168,6 +227,7 @@ def run_pipeline(
 
     validator = QualityValidator()
     current_prompt = prompt
+    retry_state: dict = {}
     candidates = []
 
     for attempt in range(1, N_CANDIDATES + 1):
@@ -233,6 +293,8 @@ def run_pipeline(
             }
         )
 
+        _accumulate_retry_state(retry_state, analysis, validation)
+
         if verbose:
             for check in ["face_match", "attire_accuracy", "background", "realism"]:
                 if check in validation:
@@ -261,7 +323,9 @@ def run_pipeline(
             if verbose and guidance:
                 log("Stage 2", f"Refining prompt: {guidance}")
             try:
-                current_prompt = generator.generate(analysis, retry_guidance=guidance)
+                current_prompt = generator.generate(
+                    analysis, retry_guidance=guidance, retry_state=retry_state
+                )
                 retry_prompt_path = os.path.join(
                     out_dir, f"{ts}_{basename}_prompt_retry{attempt}.txt"
                 )

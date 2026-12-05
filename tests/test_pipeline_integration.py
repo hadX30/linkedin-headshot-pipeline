@@ -51,8 +51,8 @@ class StubPromptGenerator:
     def __init__(self):
         self.calls = []
 
-    def generate(self, analysis, retry_guidance=None):
-        self.calls.append(retry_guidance)
+    def generate(self, analysis, retry_guidance=None, retry_state=None):
+        self.calls.append({"guidance": retry_guidance, "state": retry_state})
         return "stub prompt" + (f" | guidance: {retry_guidance}" if retry_guidance else "")
 
 

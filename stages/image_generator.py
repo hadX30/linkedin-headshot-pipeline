@@ -63,9 +63,12 @@ class ImageGenerator:
             params.update(param_overrides)
 
         print(f"  [Stage 3] Sending to OpenAI ({OPENAI_IMAGE_MODEL})...")
-        print(f"  [Stage 3] Params: quality={params['quality']}, "
-              f"size={params['size']}, "
-              f"fidelity={params.get('input_fidelity', 'high')}")
+        requested_fidelity = params.get("input_fidelity")
+        print(
+            "  [Stage 3] Requested params: "
+            f"quality={params['quality']}, size={params['size']}, "
+            f"input_fidelity={requested_fidelity or 'not requested'}"
+        )
 
         try:
             # Open the source photo and send it to the edit endpoint.
@@ -93,16 +96,23 @@ class ImageGenerator:
 
                 try:
                     result = self.client.images.edit(**edit_kwargs)
+                    successful_kwargs = dict(edit_kwargs)
+                    fallback_used = False
                 except Exception as e:
                     # Not every image model accepts input_fidelity. If this one
                     # rejects it, drop the parameter and retry once rather than
                     # failing the candidate outright. The file handle has been
                     # consumed by the first attempt, so rewind before resending.
                     if fidelity and "input_fidelity" in str(e):
-                        print("  [Stage 3] Model rejected input_fidelity; retrying without it")
+                        print(
+                            "  [Stage 3] API rejected requested input_fidelity; "
+                            "retrying once without that parameter"
+                        )
                         edit_kwargs.pop("input_fidelity", None)
                         img_file.seek(0)
                         result = self.client.images.edit(**edit_kwargs)
+                        successful_kwargs = dict(edit_kwargs)
+                        fallback_used = True
                     else:
                         raise
 
@@ -128,6 +138,18 @@ class ImageGenerator:
                     "The pipeline will not crop, stretch, or otherwise alter "
                     "the generated portrait."
                 )
+
+            response_model = getattr(result, "model", None)
+            print(
+                "  [Stage 3] Successful API request: "
+                f"requested_model={OPENAI_IMAGE_MODEL}, "
+                f"response_model={response_model or 'not reported'}, endpoint=images.edit, "
+                f"quality={successful_kwargs['quality']}, "
+                f"size={successful_kwargs['size']}, "
+                f"input_fidelity={'accepted' if 'input_fidelity' in successful_kwargs else 'omitted'}, "
+                f"fallback_used={fallback_used}; "
+                f"returned_dimensions={actual_dimensions[0]}x{actual_dimensions[1]}"
+            )
 
             with open(output_path, "wb") as f:
                 f.write(image_bytes)

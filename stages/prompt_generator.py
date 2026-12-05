@@ -5,11 +5,83 @@ based on the v3 unified prompt template.
 """
 
 import json
+import re
 import anthropic
 
 from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
 
 from ._response import extract_text
+
+
+_NONFRONTAL_FACE_ORIENTATION = re.compile(
+    r"(?:\b(?:face|head)\s+(?:angle|orientation)\s*[:\-]?\s*"
+    r"(?:.{0,80}?\b(?:three[- ]quarter|profile|turn|rotate|angle|orient))"
+    r"|\b(?:turn|rotate|orient|angle)\s+(?:the\s+)?(?:face|head)\b"
+    r"|\b(?:face|head)\b.{0,60}?\b(?:three[- ]quarter|profile|turned|rotated|angled|oriented)\b"
+    r"|\b(?:prefer|adjust|turn|rotate|orient)\b.{0,50}?\b(?:three[- ]quarter|profile)\s+(?:view|angle)\b)",
+    re.IGNORECASE,
+)
+
+
+_PROMPT_CLAUSE_SEPARATOR = re.compile(r"([,;.]|\s+(?:while|whereas|but|and|with)\s+)", re.IGNORECASE)
+
+
+def _remove_conflicting_face_orientation(line: str) -> str | None:
+    """Remove face-turn clauses while retaining body, attire, and other clauses."""
+    if not _NONFRONTAL_FACE_ORIENTATION.search(line):
+        return line
+
+    parts = _PROMPT_CLAUSE_SEPARATOR.split(line)
+    kept: list[tuple[int, str]] = []
+    for index in range(0, len(parts), 2):
+        clause = parts[index].strip()
+        if clause and not _NONFRONTAL_FACE_ORIENTATION.search(clause):
+            kept.append((index, clause))
+
+    if not kept:
+        return None
+
+    output = kept[0][1]
+    previous_index = kept[0][0]
+    output = re.sub(r"^(?:while|whereas|but|and|with)\s+", "", output, flags=re.IGNORECASE)
+    for index, clause in kept[1:]:
+        separator = parts[index - 1]
+        if index > previous_index + 2 and not separator in {",", ";", "."}:
+            separator = ", "
+        output += separator + clause
+        previous_index = index
+    return output
+
+
+def enforce_retry_constraints(prompt: str, retry_state: dict | None) -> str:
+    """Apply job-level pose/orientation decisions after model prompt refinement."""
+    state = retry_state or {}
+    mandatory = []
+    if state.get("face_orientation") == "preserve_original_frontal":
+        filtered_lines = (
+            _remove_conflicting_face_orientation(line) for line in prompt.splitlines()
+        )
+        prompt = "\n".join(line for line in filtered_lines if line is not None)
+        mandatory.append(
+            "Face orientation: preserve the original acceptable frontal head orientation. "
+            "Do not turn the face or head into a three-quarter view."
+        )
+    if (
+        state.get("pose") == "relaxed_arms"
+        and state.get("pose_reason") == "identity_or_attire_preservation"
+    ):
+        prompt = "\n".join(
+            line for line in prompt.splitlines()
+            if not re.search(r"crossed arms|arms crossed", line, re.I)
+        )
+        mandatory.append(
+            "Pose preservation: use relaxed arms because the validator established "
+            "identity_or_attire_preservation. Do not cross the arms."
+        )
+    if mandatory:
+        prompt = prompt.rstrip() + "\n\nMANDATORY ACTIVE PRESERVATION CONSTRAINTS:\n- " + "\n- ".join(mandatory)
+    return prompt
+
 
 # ── The v3 unified prompt (edit-framed, filter-safe) ──────────────────────────
 V3_BASE_TEMPLATE = r"""Photo editing task — professional studio portrait retouch for LinkedIn.
@@ -69,13 +141,13 @@ These are the photographic-environment changes applied to the source photo. The 
     - Do not use a circular or radial gradient, center-brightening, halo around the subject, artificial vignette, or visible digital gradient.
 
 14. Pose and framing edit (adjust from the source, keeping the person natural):
-    - Primary — Arms crossed: Arms folded at chest level, relaxed and slightly asymmetric. Shoulders back, relaxed. Natural body angle. If a pen is clipped to the thobe pocket in the source, keep it.
-    - Secondary — Standing relaxed: Arms at sides or one hand lightly at waist. Shoulders turned 15-20 degrees from camera. Confident, approachable body language.
-    - For women in hijab or abaya: Natural three-quarter body turn (20-30 degrees), shoulders angled to camera, hands relaxed at sides or lightly clasped in front.
+    - Preferred — Arms crossed: Arms folded at chest level, relaxed and slightly asymmetric. Shoulders back, relaxed. Natural body angle. If a pen is clipped to the thobe pocket in the source, keep it.
+    - Use a standing relaxed-arm pose only as a fallback when crossed arms would obscure, alter, or inaccurately reconstruct facial identity, traditional garment draping, or accessories. It is not an equally preferred alternative.
+    - For women in hijab or abaya, prefer the crossed-arm pose only when it preserves the garment's draping and coverage exactly; otherwise use the relaxed-arm fallback with the existing natural three-quarter body turn (20-30 degrees), shoulders angled to camera, and hands relaxed at sides or lightly clasped in front.
 
 15. Face angle edit:
-    - Adjust to a three-quarter view (approximately 30-45 degrees).
-    - Face turned slightly toward the key light side.
+    - Prefer a three-quarter view (approximately 30-45 degrees), with the face turned slightly toward the key light side.
+    - Preserve the original frontal orientation only when the original frontal view is acceptable and validator feedback establishes that the requested turn is compromising facial identity or proportions. Otherwise retain the studio's three-quarter preference.
     - Chin level or very slightly downward (2-3 degrees).
     - Eyes directed at the camera lens. Both eyes visible, the nearer eye in sharpest focus.
 
@@ -122,6 +194,9 @@ Use the base template below as your foundation, but customize it:
 - Reference the person's specific accessories by name (e.g., "silver round glasses", "black leather watch on left wrist").
 - Describe the person's facial hair precisely (e.g., "short trimmed full beard, dark brown, slight gray at chin").
 - If glasses are present, describe them specifically (e.g., "silver round prescription glasses with thin metal frames").
+- Pose policy: Keep crossed arms as the preferred pose in every initial and retry prompt. Do not replace it with relaxed arms merely because the source has relaxed arms or because retry feedback asks to mirror the source pose. Relaxed arms are allowed only when the feedback explicitly identifies an identity, traditional-attire, draping, or accessory-preservation risk caused by crossed arms.
+- Orientation policy: Prefer the studio's three-quarter face angle unless persistent retry state explicitly records both an acceptable original frontal orientation and validator evidence that the turn compromised facial identity/proportions. Never include both instructions in one prompt.
+- Structured retry constraints are mandatory and take priority over generic preferences in the base template. Preserve every active constraint; free-text retry guidance may add detail but cannot override the structured constraints.
 
 Your output is the prompt text only. No explanation, no JSON wrapping.
 Write it in the same calm, descriptive, edit-framing style as the base template.
@@ -137,7 +212,8 @@ class PromptGenerator:
         self.client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
     def generate(
-        self, analysis: dict, retry_guidance: str | None = None
+        self, analysis: dict, retry_guidance: str | None = None,
+        retry_state: dict | None = None,
     ) -> str:
         """
         Generate a tailored prompt from the analyzer's JSON.
@@ -146,6 +222,8 @@ class PromptGenerator:
             analysis: The structured JSON from Stage 1 (PhotoAnalyzer).
             retry_guidance: Optional feedback from the validator on a retry
                             (e.g., "Increase face_id_scale. Add negative prompt: hazel eyes.").
+            retry_state: Job-scoped structured preservation decisions and the
+                         accumulated validator feedback from earlier candidates.
 
         Returns:
             A tailored prompt string ready for the image generation model.
@@ -156,6 +234,13 @@ class PromptGenerator:
             user_message += (
                 f"\n\nThis is a RETRY. The previous generation failed quality validation. "
                 f"Adjust the prompt based on this feedback:\n{retry_guidance}"
+            )
+
+        if retry_state:
+            user_message += (
+                "\n\nACTIVE STRUCTURED PRESERVATION CONSTRAINTS (mandatory; "
+                "these override conflicting generic preferences in the base template):\n"
+                f"```json\n{json.dumps(retry_state, indent=2, ensure_ascii=False)}\n```"
             )
 
         message = self.client.messages.create(
@@ -182,7 +267,7 @@ class PromptGenerator:
                 lines = lines[1:]
             prompt_text = "\n".join(lines)
 
-        return prompt_text
+        return enforce_retry_constraints(prompt_text, retry_state)
 
 
 if __name__ == "__main__":
