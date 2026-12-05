@@ -20,6 +20,8 @@ from config import (
 from ._response import extract_text
 
 NUMERIC_CHECKS = ["face_match", "attire_accuracy", "background", "realism"]
+POSE_TYPES = ("crossed_arms", "relaxed_arms")
+RELAXED_ARMS_FALLBACK_REASON = "identity_or_attire_preservation"
 
 VALIDATOR_SYSTEM_PROMPT = """You are a quality control reviewer for a professional portrait studio.
 You will receive two images: the ORIGINAL photo and the GENERATED headshot.
@@ -50,6 +52,12 @@ Compare them carefully and return a JSON quality report.
     "pass": true/false,
     "issues": ["hijab coverage changed — hair visible at temple"]
   },
+  "pose": {
+    "type": "crossed_arms" | "relaxed_arms" | "other",
+    "pass": true/false,
+    "fallback_reason": "identity_or_attire_preservation" | null,
+    "issues": ["crossed arms obscure the source thobe drape"]
+  },
   "overall": {
     "pass": true/false,
     "action": "deliver" | "retry" | "manual_review",
@@ -73,6 +81,14 @@ Scoring guidelines:
 - realism (threshold: 80): The output should look like a real photograph, not AI-generated. Check: visible skin pores, natural under-eye texture, realistic fabric weave, natural shadows under chin/nose, no plastic/waxy skin, no over-sharpening, natural catch lights in eyes, correct depth of field (sharp on eyes, soft background).
 
 - cultural_sensitivity (HARD GATE — pass/fail only): Any change to hijab coverage, niqab coverage, shemagh pattern, or thobe is an automatic fail regardless of other scores. This is the most important check.
+
+- pose (policy verdict, not a numeric score): Crossed arms are the preferred professional pose. Return
+  `type: "crossed_arms", pass: true` when the arms are naturally crossed without compromising face identity,
+  traditional garments, accessories, or realism. Return `type: "relaxed_arms", pass: true` only as an
+  acceptable fallback when crossed arms would obscure, alter, or inaccurately reconstruct identity or attire; set
+  `fallback_reason` to `"identity_or_attire_preservation"`. For crossed arms, set `fallback_reason` to null.
+  Return `pass: false` for every other pose or when the pose compromises identity or attire. Describe why in
+  `issues`. Never pass a crossed-arm pose whose garment or identity changes are already visible.
 
 FACE COVERAGE ADJUSTMENT — applies to face_match only
 
@@ -280,17 +296,22 @@ class QualityValidator:
              imperfect, and no composite score can compensate.
           2. A weighted composite (COMPOSITE_WEIGHTS) across the numeric checks.
 
-        A candidate is deliverable when it clears every hard floor, passes the
-        cultural gate, and its composite reaches COMPOSITE_DELIVER_THRESHOLD.
+        A candidate is deliverable when its face_match clears the configured
+        threshold, it clears every hard floor, passes the cultural and pose
+        gates, and its composite reaches COMPOSITE_DELIVER_THRESHOLD.
 
         The per-check `pass` flags are still computed against the ideal
         thresholds and reported, because the studio team uses them to see where
         an image was weak — but they no longer gate delivery on their own.
         """
-        # Per-check pass flags against ideal thresholds (reporting only).
+        # Per-check pass flags against ideal thresholds. Face match is an
+        # exception: identity is a mandatory delivery gate, not a preference.
         for check_name, threshold in VALIDATION_THRESHOLDS.items():
-            if check_name in report and "score" in report[check_name]:
-                report[check_name]["pass"] = report[check_name]["score"] >= threshold
+            score = report.get(check_name, {}).get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                report[check_name]["pass"] = score >= threshold
+            elif check_name in report:
+                report[check_name]["pass"] = False
 
         checks_failed = [
             name
@@ -298,13 +319,29 @@ class QualityValidator:
             if name in report and not report[name].get("pass", True)
         ]
 
-        cultural_pass = report.get("cultural_sensitivity", {}).get("pass", True)
+        face_score = report.get("face_match", {}).get("score")
+        face_match_pass = (
+            isinstance(face_score, (int, float))
+            and not isinstance(face_score, bool)
+            and face_score >= VALIDATION_THRESHOLDS["face_match"]
+        )
+        cultural_pass = report.get("cultural_sensitivity", {}).get("pass") is True
+        pose = report.get("pose") if isinstance(report.get("pose"), dict) else {}
+        pose_type = pose.get("type")
+        relaxed_fallback_valid = (
+            pose_type == "relaxed_arms"
+            and pose.get("fallback_reason") == RELAXED_ARMS_FALLBACK_REASON
+        )
+        pose_pass = (
+            pose.get("pass") is True
+            and (pose_type == "crossed_arms" or relaxed_fallback_valid)
+        )
 
         # ── Layer 1: hard floors ──────────────────────────────────────────
         floors_failed = []
         for check_name, floor in HARD_FLOORS.items():
             score = report.get(check_name, {}).get("score")
-            if score is None or score < floor:
+            if not isinstance(score, (int, float)) or isinstance(score, bool) or score < floor:
                 floors_failed.append(f"{check_name} ({score} < {floor})")
 
         floors_pass = cultural_pass and not floors_failed
@@ -315,6 +352,13 @@ class QualityValidator:
         # as "composite 82.0" against a bar of 82 yet still be rejected, which
         # reads as a bug to anyone inspecting the QA record.
         composite = round(self.compute_composite(report), 1)
+
+        delivery_eligible = (
+            face_match_pass
+            and floors_pass
+            and pose_pass
+            and composite >= COMPOSITE_DELIVER_THRESHOLD
+        )
 
         # ── Verdict ───────────────────────────────────────────────────────
         model_guidance = report.get("overall", {}).get("retry_guidance")
@@ -332,7 +376,18 @@ class QualityValidator:
             guidance = model_guidance or (
                 f"Hard floor not met: {', '.join(floors_failed)}."
             )
-        elif composite >= COMPOSITE_DELIVER_THRESHOLD:
+        elif not face_match_pass:
+            action = "retry"
+            guidance = model_guidance or (
+                f"Face match must reach {VALIDATION_THRESHOLDS['face_match']} before delivery."
+            )
+        elif not pose_pass:
+            action = "retry"
+            guidance = model_guidance or (
+                "Use the preferred crossed-arm pose only when it preserves identity and attire; "
+                "otherwise use a relaxed-arm fallback without changing either."
+            )
+        elif delivery_eligible:
             action = "deliver"
             guidance = None
         else:
@@ -350,6 +405,11 @@ class QualityValidator:
             "floors_pass": floors_pass,
             "floors_failed": floors_failed,
             "checks_failed": checks_failed,
+            "face_match_pass": face_match_pass,
+            "pose_type": pose_type,
+            "pose_pass": pose_pass,
+            "relaxed_fallback_valid": relaxed_fallback_valid,
+            "delivery_eligible": delivery_eligible,
             "retry_guidance": guidance,
         }
 
@@ -397,9 +457,10 @@ def select_best_candidate(candidates: list[dict]) -> dict | None:
         None if the list is empty.
 
     Selection order:
-        1. Candidates clearing all hard floors and the cultural gate, ranked by
-           composite — the highest wins.
-        2. If none clear the floors, the highest composite overall is returned
+        1. Candidates satisfying every mandatory delivery gate are eligible.
+        2. Eligible crossed-arm candidates are preferred over eligible relaxed-arm
+           fallbacks, then ranked by composite within that pose group.
+        3. If none are eligible, the highest composite overall is returned
            with deliverable=False, so the studio team reviewing the job still
            receives the best available image rather than the last one produced.
     """
@@ -411,15 +472,13 @@ def select_best_candidate(candidates: list[dict]) -> dict | None:
 
     def is_deliverable(candidate: dict) -> bool:
         overall = candidate.get("validation", {}).get("overall", {})
-        return (
-            overall.get("floors_pass", False)
-            and overall.get("composite", 0.0) >= COMPOSITE_DELIVER_THRESHOLD
-        )
+        return overall.get("delivery_eligible", False) is True
 
     deliverable = [c for c in candidates if is_deliverable(c)]
 
     if deliverable:
-        winner = max(deliverable, key=composite_of)
+        crossed = [c for c in deliverable if c["validation"]["overall"].get("pose_type") == "crossed_arms"]
+        winner = max(crossed or deliverable, key=composite_of)
         winner["deliverable"] = True
         return winner
 

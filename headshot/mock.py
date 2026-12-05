@@ -118,6 +118,9 @@ class Review:
     cultural: bool = True
     issues: dict[str, str] = field(default_factory=dict)  # check -> issue text
     cultural_issue: str = "Traditional attire was altered."
+    pose: str = "crossed_arms"
+    pose_pass: bool = True
+    pose_fallback_reason: str | None = None
     guidance: str = ""
     malformed: bool = False  # the reply is not JSON
 
@@ -228,6 +231,12 @@ def validation_reply(scenario: Scenario, candidate: int) -> str:
         for name, score in zip(names, review.scores)
     }
     report["cultural_sensitivity"] = {"pass": review.cultural, "issues": [] if review.cultural else [review.cultural_issue]}
+    report["pose"] = {
+        "type": review.pose,
+        "pass": review.pose_pass,
+        "fallback_reason": review.pose_fallback_reason,
+        "issues": [],
+    }
     report["overall"] = {"pass": True, "action": "deliver"}
     if review.guidance:
         report["overall"]["retry_guidance"] = review.guidance

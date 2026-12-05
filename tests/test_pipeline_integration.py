@@ -17,13 +17,22 @@ import pipeline as pipeline_module
 from stages.validator import QualityValidator
 
 
-def make_report(face, attire, background, realism, cultural=True):
+def make_report(
+    face, attire, background, realism, cultural=True, pose="crossed_arms",
+    pose_pass=True, pose_fallback_reason=None,
+):
     report = {
         "face_match": {"score": face, "issues": []},
         "attire_accuracy": {"score": attire, "issues": []},
         "background": {"score": background, "issues": []},
         "realism": {"score": realism, "issues": []},
         "cultural_sensitivity": {"pass": cultural, "issues": []},
+        "pose": {
+            "type": pose,
+            "pass": pose_pass,
+            "fallback_reason": pose_fallback_reason,
+            "issues": [],
+        },
         "overall": {},
     }
     QualityValidator._enforce_thresholds(QualityValidator.__new__(QualityValidator), report)
@@ -50,8 +59,9 @@ class StubPromptGenerator:
 class StubValidator:
     """Replays a fixed sequence of score sets, one per candidate."""
 
-    def __init__(self, score_sets):
+    def __init__(self, score_sets, pose_sets=None):
         self.score_sets = list(score_sets)
+        self.pose_sets = list(pose_sets or [])
         self.index = 0
 
     def validate(self, original_path, generated_path, analysis=None):
@@ -59,14 +69,19 @@ class StubValidator:
         # the pipeline passes for coverage-aware face_match scoring.
         self.last_analysis = analysis
         scores = self.score_sets[min(self.index, len(self.score_sets) - 1)]
+        pose = self.pose_sets[min(self.index, len(self.pose_sets) - 1)] if self.pose_sets else (
+            "crossed_arms", True, None
+        )
         self.index += 1
-        return make_report(*scores)
+        return make_report(
+            *scores, pose=pose[0], pose_pass=pose[1], pose_fallback_reason=pose[2]
+        )
 
 
-def run_case(name, score_sets, expect_status, expect_attempt, expect_generations):
+def run_case(name, score_sets, expect_status, expect_attempt, expect_generations, pose_sets=None):
     """Run the pipeline with stubbed stages and assert on the outcome."""
     prompt_gen = StubPromptGenerator()
-    validator = StubValidator(score_sets)
+    validator = StubValidator(score_sets, pose_sets=pose_sets)
 
     # Swap in the stubs.
     orig = (
@@ -154,12 +169,26 @@ def test_first_deliverable_costs_one_generation():
     """
     result = run_case(
         "All ~85 — first is deliverable, stop immediately",
-        [(82, 88, 93, 80), (84, 88, 93, 80), (80, 90, 93, 80)],
+        [(85, 88, 93, 80), (86, 88, 93, 80), (85, 90, 93, 80)],
         expect_status="delivered",
         expect_attempt=1,
         expect_generations=1,
     )
     assert result["retries"] == 0, "a deliverable first candidate must use no retries"
+
+
+def test_eligible_relaxed_pose_does_not_skip_search_for_crossed_pose():
+    run_case(
+        "Eligible relaxed pose — continue until crossed-arm candidate is considered",
+        [(95, 95, 95, 95), (90, 92, 90, 90), (92, 92, 92, 92)],
+        expect_status="delivered",
+        expect_attempt=2,
+        expect_generations=2,
+        pose_sets=[
+            ("relaxed_arms", True, "identity_or_attire_preservation"),
+            ("crossed_arms", True, None),
+        ],
+    )
 
 
 def test_early_exit_saves_generations():

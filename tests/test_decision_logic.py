@@ -26,7 +26,10 @@ from config import (
 from stages.validator import QualityValidator, select_best_candidate
 
 
-def build_report(face, attire, background, realism, cultural=True):
+def build_report(
+    face, attire, background, realism, cultural=True, pose="crossed_arms", pose_pass=True,
+    pose_fallback_reason=None,
+):
     """Build a validator report the way the model would return it."""
     report = {
         "face_match": {"score": face, "issues": []},
@@ -34,6 +37,14 @@ def build_report(face, attire, background, realism, cultural=True):
         "background": {"score": background, "issues": []},
         "realism": {"score": realism, "issues": []},
         "cultural_sensitivity": {"pass": cultural, "issues": []},
+        "pose": {
+            "type": pose,
+            "pass": pose_pass,
+            "fallback_reason": pose_fallback_reason or (
+                "identity_or_attire_preservation" if pose == "relaxed_arms" else None
+            ),
+            "issues": [],
+        },
         "overall": {},
     }
     # Run the real threshold/composite logic over it.
@@ -87,6 +98,40 @@ def test_face_floor_blocks_delivery():
     print("  PASS — blocked despite a high composite\n")
 
 
+def test_face_threshold_is_a_mandatory_gate_even_above_the_floor():
+    """A face score of 84 clears its floor but must never be delivered."""
+    report = build_report(face=84, attire=95, background=92, realism=90)
+    o = report["overall"]
+    assert o["floors_pass"] is True and o["composite"] >= COMPOSITE_DELIVER_THRESHOLD
+    assert o["face_match_pass"] is False
+    assert o["delivery_eligible"] is False and o["action"] == "retry"
+
+
+def test_face_threshold_passing_candidate_is_eligible():
+    report = build_report(face=85, attire=95, background=92, realism=90)
+    assert report["overall"]["face_match_pass"] is True
+    assert report["overall"]["delivery_eligible"] is True
+
+
+def test_face_match_failing_with_a_low_composite_is_not_eligible():
+    report = build_report(face=84, attire=80, background=65, realism=60)
+    assert report["overall"]["composite"] < COMPOSITE_DELIVER_THRESHOLD
+    assert report["overall"]["face_match_pass"] is False
+    assert report["overall"]["delivery_eligible"] is False
+
+
+def test_missing_or_invalid_face_match_is_not_eligible():
+    for invalid in (None, "92", True):
+        report = build_report(face=90, attire=95, background=92, realism=90)
+        if invalid is None:
+            report["face_match"].pop("score")
+        else:
+            report["face_match"]["score"] = invalid
+        QualityValidator._enforce_thresholds(QualityValidator.__new__(QualityValidator), report)
+        assert report["overall"]["face_match_pass"] is False
+        assert report["overall"]["delivery_eligible"] is False
+
+
 def test_unmodified_photo_is_never_delivered():
     """
     Regression guard for a real false positive found in the output folder.
@@ -131,6 +176,49 @@ def test_cultural_gate_is_absolute():
     print(f"  composite {o['composite']} → action={o['action']}")
     assert o["action"] == "manual_review", "cultural failure must force manual review"
     print("  PASS — manual review enforced\n")
+
+
+def test_crossed_arms_win_over_a_higher_scoring_relaxed_fallback():
+    candidates = [
+        {"attempt": 1, "path": "relaxed.png", "validation": build_report(93, 94, 92, 94, pose="relaxed_arms")},
+        {"attempt": 2, "path": "crossed.png", "validation": build_report(88, 92, 86, 86, pose="crossed_arms")},
+    ]
+    best = select_best_candidate(candidates)
+    assert best["attempt"] == 2 and best["deliverable"] is True
+
+
+def test_relaxed_arms_can_win_when_crossed_arms_compromise_attire_or_identity():
+    crossed = build_report(90, 70, 92, 90, pose="crossed_arms")
+    relaxed = build_report(88, 92, 86, 86, pose="relaxed_arms")
+    best = select_best_candidate([
+        {"attempt": 1, "path": "crossed.png", "validation": crossed},
+        {"attempt": 2, "path": "relaxed.png", "validation": relaxed},
+    ])
+    assert crossed["overall"]["delivery_eligible"] is False
+    assert best["attempt"] == 2 and best["deliverable"] is True
+
+
+def test_relaxed_arms_can_win_when_crossed_arms_fails_face_match():
+    best = select_best_candidate([
+        {"attempt": 1, "path": "crossed.png", "validation": build_report(84, 95, 92, 90, pose="crossed_arms")},
+        {"attempt": 2, "path": "relaxed.png", "validation": build_report(88, 92, 86, 86, pose="relaxed_arms")},
+    ])
+    assert best["attempt"] == 2 and best["deliverable"] is True
+
+
+def test_missing_or_invalid_pose_is_not_eligible():
+    for pose, passed in (("other", True), ("crossed_arms", False), (None, True)):
+        report = build_report(90, 95, 92, 90, pose=pose, pose_pass=passed)
+        assert report["overall"]["pose_pass"] is False
+        assert report["overall"]["delivery_eligible"] is False
+
+
+def test_relaxed_arms_requires_an_explicit_preservation_fallback_reason():
+    report = build_report(90, 95, 92, 90, pose="relaxed_arms")
+    report["pose"]["fallback_reason"] = None
+    QualityValidator._enforce_thresholds(QualityValidator.__new__(QualityValidator), report)
+    assert report["overall"]["relaxed_fallback_valid"] is False
+    assert report["overall"]["delivery_eligible"] is False
 
 
 def test_no_deliverable_returns_best_available():

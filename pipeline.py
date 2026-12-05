@@ -246,7 +246,11 @@ def run_pipeline(
 
         # ── Early exit: this candidate is clearly good enough ─────────
         # Saves the cost of generating candidates we would not choose.
-        if overall.get("floors_pass") and composite >= EARLY_EXIT_COMPOSITE:
+        if (
+            overall.get("delivery_eligible")
+            and overall.get("pose_type") == "crossed_arms"
+            and composite >= EARLY_EXIT_COMPOSITE
+        ):
             if verbose:
                 log("Pipeline", f"Candidate {attempt} scored {composite:.1f} — stopping early")
             break
