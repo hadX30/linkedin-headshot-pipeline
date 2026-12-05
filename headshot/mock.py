@@ -339,7 +339,15 @@ class MockOpenAI:
 
         image = kwargs["image"]
         source = image.read() if hasattr(image, "read") else image[1]
-        png = render_mock_headshot(source, attempt=candidate, label=self.run.scenario.name)
+        size_text = kwargs.get("size") or "1536x1024"
+        try:
+            width_text, height_text = size_text.lower().split("x", 1)
+            canvas_size = (int(width_text), int(height_text))
+        except (AttributeError, ValueError) as exc:
+            raise RuntimeError(f"(mock) Invalid image size: {size_text!r}") from exc
+        png = render_mock_headshot(
+            source, attempt=candidate, label=self.run.scenario.name, size=canvas_size
+        )
         prompt = kwargs.get("prompt") or ""
         usage = NS(
             input_tokens_details=NS(text_tokens=_text_tokens(prompt), image_tokens=_image_tokens(source)),

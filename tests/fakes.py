@@ -21,8 +21,8 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def png(seed: int) -> bytes:
-    img = Image.new("RGB", (64, 64), ((seed * 53) % 256, 120, (seed * 97) % 256))
+def png(seed: int, size: tuple[int, int] = (64, 64)) -> bytes:
+    img = Image.new("RGB", size, ((seed * 53) % 256, 120, (seed * 97) % 256))
     out = io.BytesIO()
     img.save(out, format="PNG")
     return out.getvalue()
@@ -88,6 +88,7 @@ class FakeOpenAI:
         item = Script.images.pop(0)
         if "raise" in item:
             raise RuntimeError(item["raise"])
-        return NS(data=[NS(b64_json=base64.b64encode(png(item["png"])).decode())], created=0,
+        width, height = (int(edge) for edge in kwargs.get("size", "64x64").split("x", 1))
+        return NS(data=[NS(b64_json=base64.b64encode(png(item["png"], (width, height))).decode())], created=0,
                   size=kwargs.get("size"), quality=kwargs.get("quality"), output_format="png", _request_id="req_img",
                   usage=NS(input_tokens_details=NS(text_tokens=300, image_tokens=800), output_tokens=1056))

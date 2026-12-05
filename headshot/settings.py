@@ -41,7 +41,9 @@ def _env_list(name: str, default: list[str]) -> list[str]:
 def _default_generation_params() -> dict:
     # config.GENERATION_PARAMS. stages/image_generator.py sends size, quality, n and
     # input_fidelity (dropping input_fidelity when a model rejects it).
-    return {"size": "1024x1024", "quality": "medium", "output_format": "png", "input_fidelity": "high", "n": 1}
+    # gpt-image-2.5-sunburst supports arbitrary dimensions divisible by 16.
+    # 1536x1024 is the studio's required native 3:2 landscape canvas.
+    return {"size": "1536x1024", "quality": "medium", "output_format": "png", "input_fidelity": "high", "n": 1}
 
 
 @dataclass(frozen=True)

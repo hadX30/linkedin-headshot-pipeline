@@ -10,6 +10,9 @@ describes the professional transformation to apply.
 
 import os
 import base64
+import io
+
+from PIL import Image
 
 from openai import OpenAI
 
@@ -107,6 +110,25 @@ class ImageGenerator:
             image_base64 = result.data[0].b64_json
             image_bytes = base64.b64decode(image_base64)
 
+            # The edit API is responsible for creating the composition. Do not
+            # crop or resample its result locally; verify that it honored the
+            # requested native canvas before passing it downstream.
+            expected_dimensions = _parse_dimensions(params["size"])
+            try:
+                with Image.open(io.BytesIO(image_bytes)) as generated_image:
+                    actual_dimensions = generated_image.size
+            except (OSError, ValueError) as exc:
+                raise RuntimeError("Image API returned unreadable image data") from exc
+
+            if actual_dimensions != expected_dimensions:
+                raise RuntimeError(
+                    "Image API returned unexpected dimensions: "
+                    f"expected {expected_dimensions[0]}x{expected_dimensions[1]}, "
+                    f"got {actual_dimensions[0]}x{actual_dimensions[1]}. "
+                    "The pipeline will not crop, stretch, or otherwise alter "
+                    "the generated portrait."
+                )
+
             with open(output_path, "wb") as f:
                 f.write(image_bytes)
 
@@ -115,6 +137,21 @@ class ImageGenerator:
 
         except Exception as e:
             raise RuntimeError(f"Image generation failed: {e}")
+
+
+def _parse_dimensions(size: str) -> tuple[int, int]:
+    """Parse the explicit API canvas used for a native generated image."""
+    try:
+        width_text, height_text = size.lower().split("x", 1)
+        width, height = int(width_text), int(height_text)
+    except (AttributeError, ValueError) as exc:
+        raise ValueError(
+            f"Image size must be an explicit WIDTHxHEIGHT value, got {size!r}"
+        ) from exc
+
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Image dimensions must be positive, got {size!r}")
+    return width, height
 
 
 class MockImageGenerator:

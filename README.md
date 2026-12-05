@@ -119,7 +119,7 @@ Environment settings are in `.env.example`; the decision rules are in `config.py
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | live mode |
 | `CLAUDE_MODEL` | default `claude-sonnet-5-5` |
 | `IMAGE_MODEL` | default `gpt-image-2.5-sunburst` |
-| `IMAGE_SIZE`, `IMAGE_QUALITY` | default `1024x1024`, `medium` |
+| `IMAGE_SIZE`, `IMAGE_QUALITY` | default `1536x1024` (3:2 landscape), `medium` |
 | `ADMIN_TOKEN` | protects `/admin` |
 | `CORS_ORIGINS`, `CORS_ORIGIN_REGEX` | website origins allowed to call `/v1/runs` |
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | switch the trace store to Supabase |

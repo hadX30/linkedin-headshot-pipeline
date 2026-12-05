@@ -64,8 +64,9 @@ When the person is wearing casual, non-professional clothing, edit the wardrobe 
 These are the photographic-environment changes applied to the source photo. The person stays the same; the studio setting around them changes.
 
 13. Background edit:
-    - Replace the existing background with a warm light gray (#E8E6E3) seamless studio backdrop.
-    - Apply a subtle luminance gradient: slightly brighter directly behind the subject's head and upper shoulders, easing to a slightly deeper gray toward the frame edges. This is natural light falloff on a studio backdrop.
+    - Replace the existing background with a clean, seamless light neutral-gray studio backdrop matching the supplied studio references. The upper background is approximately #DFDFDF (RGB 223, 223, 223).
+    - Apply only a subtle, smooth vertical luminance transition: lightest at the top and gradually, naturally darker toward the bottom. Calibrate the lower tone to the reference rather than choosing an arbitrary color.
+    - Do not use a circular or radial gradient, center-brightening, halo around the subject, artificial vignette, or visible digital gradient.
 
 14. Pose and framing edit (adjust from the source, keeping the person natural):
     - Primary — Arms crossed: Arms folded at chest level, relaxed and slightly asymmetric. Shoulders back, relaxed. Natural body angle. If a pen is clipped to the thobe pocket in the source, keep it.
@@ -79,29 +80,28 @@ These are the photographic-environment changes applied to the source photo. The 
     - Eyes directed at the camera lens. Both eyes visible, the nearer eye in sharpest focus.
 
 16. Crop:
-    - Mid-torso to chest level — wider for arms-crossed to include the full gesture, tighter for relaxed standing.
-    - Face positioned in the upper third of the frame.
-    - 8-12% breathing room above the head (or above the shemagh and iqal).
-    - 1:1 square aspect ratio.
+    - Use a landscape 3:2 composition with the apparent camera distance and subject proportions of the studio references.
+    - Frame the subject farther from the camera than a tight headshot: include the upper body and appropriate surrounding space, while keeping arms-crossed gestures fully visible when present.
+    - Keep the face in the upper third with 8-12% breathing room above the head (or above the shemagh and iqal). Avoid oversized faces, excessively tight upper-body framing, perspective distortion, cropping, or stretching.
 
 17. Lighting edit (applied to the scene, matched to studio references):
-    - Key light: From camera-right at approximately 45 degrees, large softbox. Warm color temperature around 5200K. Soft, graduated shadow transition on the face — both sides well-lit.
-    - Fill light: From camera-left, approximately 1 stop below key. Open, approachable look with gentle shadow modeling.
-    - Rim/separation light: Subtle edge light from behind and above. Gentle separation between the subject and background.
-    - Catch lights: Two small rectangular catch lights in the eyes.
+    - Main light: a large octabox on camera-left, approximately 45 degrees from the model and elevated above them. It is the primary source, creating soft, natural facial illumination and gradual shadow transitions.
+    - Second light: a rectangular light behind the model on camera-right. Use it only for controlled shaping of the shadow on the right side of the face, preserving realistic facial depth and dimension.
+    - Reproduce this two-light arrangement only. Do not add a conventional fill light, rim light, or a separate separation-light setup, and do not reverse the stated light positions.
+    - Maintain realistic photographic contrast: natural skin tone and visible skin texture, neither a flat uniformly illuminated face nor excessively harsh shadows.
     - The lighting edits change how light falls on the scene. The person's actual skin tone remains a faithful match to the source photo.
 
 18. Photographic quality:
     - Skin: Visible pores on cheeks and nose. Natural under-eye texture. Real subtle shine where natural. Lips with real texture.
     - Fabric: Thobe shows visible cotton or polyester weave. Shemagh shows individual threads of its pattern. Abaya shows the weight of real fabric with natural creases.
     - Depth of field: Shallow, f/2.8 to f/4 equivalent. Sharpest focus on the near eye. Background uniformly soft.
-    - Optical character: Slight natural lens vignette. Clean image — the quality of a Canon 5D IV or Sony A7R IV with an 85mm portrait lens.
+    - Optical character: Clean image — the quality of a Canon 5D IV or Sony A7R IV with an 85mm portrait lens. Do not add a vignette.
     - Color grading: Neutral to slightly warm. Clean midtones. Balanced shadows and highlights.
     - Overall: The result should look like a professionally retouched version of the supplied photograph, taken in a real studio.
 
 --- OUTPUT ---
 
-19. Resolution: 1024x1024 minimum (2048x2048 preferred).
+19. Resolution and composition: Native 3:2 landscape output, matching the configured generation canvas. Do not crop, stretch, or distort the generated image to force this composition.
 20. Color space: sRGB, with embedded ICC profile.
 21. Format: PNG for studio delivery, JPEG (95% quality) for client preview.
 22. Strip location metadata. Retain color profile."""
